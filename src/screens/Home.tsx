@@ -70,7 +70,10 @@ export function Home({
           </h1>
         </div>
         {streak > 0 && (
-          <span className="chip" style={{ color: 'var(--accent)', borderColor: 'var(--accent)' }}>
+          <span
+            className="chip"
+            style={{ color: 'var(--accent)', borderColor: 'var(--accent)', marginRight: 44 }}
+          >
             <Icon name="flame" size={13} stroke={1.9} />
             <span className="num">{streak}</span>
           </span>

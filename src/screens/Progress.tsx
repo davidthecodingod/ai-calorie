@@ -44,7 +44,11 @@ export function Progress() {
           <p className="eyebrow">Progress</p>
           <h1 className="h2">How it is going</h1>
         </div>
-        <button className="btn btn-sm btn-soft" onClick={() => setLogOpen(true)}>
+        <button
+          className="btn btn-sm btn-soft"
+          style={{ marginRight: 44 }}
+          onClick={() => setLogOpen(true)}
+        >
           <Icon name="scale" size={15} stroke={1.8} />
           Log weight
         </button>

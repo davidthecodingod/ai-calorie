@@ -9,6 +9,7 @@ import { Scan, type ScanResult } from './screens/Scan'
 import { Result } from './screens/Result'
 import { useStore } from './store'
 import { todayKey } from './dates'
+import { uiBusy } from './uiBusy'
 import type { Analysis, Entry } from './types'
 
 type Tab = 'home' | 'history' | 'progress' | 'settings'
@@ -46,6 +47,11 @@ export default function App() {
     mq.addEventListener('change', apply)
     return () => mq.removeEventListener('change', apply)
   }, [data.settings.theme])
+
+  // The publik onboarding step waits while one of these is up.
+  useEffect(() => {
+    uiBusy.value = Boolean(scanning || pending || opened)
+  }, [scanning, pending, opened])
 
   if (!ready) {
     return (

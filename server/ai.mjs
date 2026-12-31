@@ -1,22 +1,27 @@
 // Food analysis. Routes through publik API (OpenAI-compatible, tier models) when
 // this install has a publik credential, and through the user's own Anthropic key
 // when they have set one. The own-key path takes precedence and is unchanged.
-import { MODELS, resolveProvider, topUpUrlFrom402 } from './publik.mjs'
+import { MODELS, resolveProvider, topUpUrlFrom402 } from './publik.gen.mjs'
 
-/** The UI must show the publik disclosure and get a yes before provisioning. */
-export class NeedsConsent extends Error {
+/** The person chose to use their own key but has not set one. */
+export class NeedsOwnKey extends Error {
   constructor() {
-    super('publik API has not been set up on this computer yet.')
-    this.code = 'needs_consent'
+    super('Set ANTHROPIC_API_KEY, or switch back to publik in Settings.')
+    this.code = 'needs_own_key'
   }
 }
 
-/** A 402 from publik: out of balance. Carries the one link we may show. */
+/** A 402 from publik: no plan or no use left. Carries what the gate needs to offer a plan. */
 export class PaymentRequired extends Error {
-  constructor(message, topUpUrl) {
+  constructor(message, topUpUrl, insideUrl, why, features) {
     super(message)
     this.code = 'payment_required'
     this.topUpUrl = topUpUrl
+    // The page shown inside the app; the browser is only for a command-line app.
+    this.insideUrl = insideUrl
+    // The app's credit reason, when publik sends it back with the 402.
+    this.why = why ?? null
+    this.features = Array.isArray(features) ? features : []
   }
 }
 
@@ -34,7 +39,7 @@ export function providerName() {
   const p = provider()
   if (p.kind === 'own') return 'own-key'
   if (p.kind === 'publik') return 'publik'
-  return 'needs-consent'
+  return 'needs-own-key'
 }
 
 const SCHEMA_RULES = `Reply with ONE JSON object and nothing else. No prose, no markdown fence.
@@ -115,8 +120,8 @@ async function callPublik(p, { text, image, maxTokens, tier }) {
     throw new Error(`publik API returned a non-JSON response: ${raw.slice(0, 200)}`)
   }
   if (res.status === 402) {
-    const { message, url } = topUpUrlFrom402(body)
-    throw new PaymentRequired(message, url)
+    const { message, url, insideUrl } = topUpUrlFrom402(body)
+    throw new PaymentRequired(message, url, insideUrl, body?.error?.why, body?.error?.features)
   }
   if (!res.ok) {
     throw new Error(body?.error?.message ?? `publik API answered ${res.status}`)
@@ -170,7 +175,7 @@ async function callAnthropic(p, { text, image, maxTokens }) {
 
 async function complete({ text, image, maxTokens = 1400, tier = 'balanced' }) {
   const p = provider()
-  if (p.kind === 'needs_consent') throw new NeedsConsent()
+  if (p.kind === 'needs_own_key') throw new NeedsOwnKey()
   return p.kind === 'own'
     ? callAnthropic(p, { text, image, maxTokens })
     : callPublik(p, { text, image, maxTokens, tier })

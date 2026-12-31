@@ -407,6 +407,27 @@ textarea.field { height: auto; min-height: 92px; padding: 14px 16px; resize: ver
 }
 .fab:active { transform: scale(0.93); }
 
+/* ---------- publik bug button ---------- */
+
+/* The app is a centred column, so the button belongs at the top right of that
+   column, not of the browser window. Zero height, so it blocks no clicks. */
+.publik-slot {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100%, 440px);
+  height: 0;
+  display: flex;
+  justify-content: flex-end;
+  padding-right: 16px;
+  z-index: 45;
+}
+
+@media (min-width: 900px) {
+  .publik-slot { top: 42px; }
+}
+
 /* ---------- sheets / overlays ---------- */
 
 .overlay {

@@ -10,19 +10,26 @@ import {
   analyzeText,
   refine,
   providerName,
-  NeedsConsent,
+  NeedsOwnKey,
   PaymentRequired,
 } from './ai.mjs'
-import { DISCLOSURE, balanceLine, hasAppToken, provision, readCredential } from './publik.mjs'
+import {
+  APP_SLUG,
+  APP_VERSION,
+  ensureSignedIn,
+  readCredential,
+  readWallet,
+  setChoice,
+} from './publik.gen.mjs'
 import { lookupBarcode, NotFound } from './offapi.mjs'
-import { runSelfTest, appMeta } from './selftest.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 loadEnv(root)
 
-// publik self-test: one line, one exit code, no server.
-if (process.env.PUBLIK_SELF_TEST === '1') {
-  process.exit(await runSelfTest())
+// publik's builder check. ensureSignedIn prints one line and exits, after a
+// real GET /wallet answers, so no server starts here.
+if (process.env.PUBLIK_SELF_TEST) {
+  await ensureSignedIn()
 }
 
 const app = express()
@@ -31,57 +38,118 @@ app.use(express.json({ limit: '25mb' }))
 const fail = (res, err) => {
   const message = err instanceof Error ? err.message : String(err)
   console.error('[ai-calorie]', message)
-  // The UI needs to tell these three apart: consent, balance, everything else.
-  if (err instanceof NeedsConsent) {
-    return res.status(409).json({ error: message, code: 'needs_consent' })
+  if (err instanceof NeedsOwnKey) {
+    return res.status(409).json({ error: message, code: 'needs_own_key' })
   }
   if (err instanceof PaymentRequired) {
-    return res.status(402).json({ error: message, code: 'payment_required', topUpUrl: err.topUpUrl })
+    return res.status(402).json({
+      error: message,
+      code: 'payment_required',
+      // The page the app shows in its own window; the browser is a last resort.
+      insideUrl: err.insideUrl,
+      topUpUrl: err.topUpUrl,
+      why: err.why,
+      features: err.features,
+    })
   }
   res.status(500).json({ error: message })
 }
 
-app.get('/api/status', (_req, res) => {
-  const { slug, version } = appMeta()
-  res.json({ app: slug, version, aiProvider: providerName(), dataFile: store.path })
+/* ------------------------------------------------------------------ *
+ * Sign in with publik
+ *
+ * The module's gate drives this; the front end draws it. The server
+ * listens first so the page can load, then ensureSignedIn() runs and
+ * nothing of the app's own is served until it resolves.
+ * ------------------------------------------------------------------ */
+
+let gate = { signedIn: false, screen: null, embedUrl: null }
+let pendingAction = null
+let pendingSignIn = null
+
+const webGateUI = {
+  show(screen) {
+    return new Promise((resolve) => {
+      gate = { ...gate, screen, embedUrl: null }
+      pendingAction = resolve
+    })
+  },
+  // The sign-in runs inside the app, in the page's own frame: no browser opens.
+  signIn(embedUrl) {
+    return new Promise((resolve) => {
+      gate = { ...gate, embedUrl }
+      pendingSignIn = resolve
+    })
+  },
+}
+
+app.get('/api/gate', (_req, res) => res.json(gate))
+
+app.post('/api/gate/action', (req, res) => {
+  const resolve = pendingAction
+  pendingAction = null
+  if (resolve) resolve(req.body?.action ?? 'retry')
+  res.json({ ok: true })
 })
 
-/** What the UI needs to decide between asking consent, showing a balance, or nothing. */
-app.get('/api/ai', (_req, res) => {
-  const c = readCredential()
+app.post('/api/gate/signed-in', (req, res) => {
+  const resolve = pendingSignIn
+  pendingSignIn = null
+  if (resolve) resolve(req.body?.result === 'closed' ? 'closed' : 'done')
+  res.json({ ok: true })
+})
+
+// Nothing the app owns is served before the gate resolves.
+app.use('/api', (req, res, next) => {
+  if (gate.signedIn || req.path === '/status' || req.path.startsWith('/gate')) return next()
+  res.status(503).json({ error: 'Signing in with publik.', code: 'gate' })
+})
+
+/* ------------------------------------------------------------------ */
+
+app.get('/api/status', (_req, res) =>
   res.json({
-    provider: providerName(),
-    appTokenPresent: hasAppToken(),
-    disclosure: DISCLOSURE,
-    credential: c
-      ? {
-          balanceLine: balanceLine(c.balance_micros, c.claim_state),
-          costSentence: c.cost_sentence,
-          claimState: c.claim_state,
-          claimUrl: c.claim_url,
-          addCreditUrl: c.add_credit_url,
-        }
-      : null,
-  })
-})
+    app: APP_SLUG,
+    version: APP_VERSION,
+    aiProvider: providerName(),
+    signedIn: gate.signedIn,
+    dataFile: store.path,
+  }),
+)
 
-/** Called only after the UI has shown DISCLOSURE and the person said yes. */
-app.post('/api/ai/consent', async (_req, res) => {
+/** What the account has left, as a percentage. Never an amount. */
+app.get('/api/ai', async (_req, res) => {
+  const c = readCredential()
+  if (!c) return res.json({ provider: providerName(), wallet: null })
   try {
-    const c = await provision()
+    const { wallet } = await readWallet(c.key)
     res.json({
       provider: providerName(),
-      credential: {
-        balanceLine: balanceLine(c.balance_micros, c.claim_state),
-        costSentence: c.cost_sentence,
-        claimState: c.claim_state,
-        claimUrl: c.claim_url,
-        addCreditUrl: c.add_credit_url,
-      },
+      choice: c.choice ?? null,
+      wallet: wallet
+        ? {
+            claimState: wallet.claim_state,
+            handle: wallet.account?.handle ?? null,
+            plan: wallet.plan,
+            remainingPercent: wallet.remaining_percent ?? null,
+            prepaidRemainingPercent: wallet.prepaid_remaining_percent ?? null,
+            embedUrl: wallet.embed_url ?? null,
+          }
+        : null,
     })
-  } catch (err) {
-    fail(res, err)
+  } catch {
+    res.json({ provider: providerName(), choice: c.choice ?? null, wallet: null })
   }
+})
+
+/** The Settings switch between publik and the person's own key. */
+app.post('/api/ai/choice', (req, res) => {
+  const choice = req.body?.choice
+  if (choice !== 'publik' && choice !== 'own_key' && choice !== null) {
+    return res.status(400).json({ error: 'choice must be publik, own_key or null' })
+  }
+  setChoice(choice)
+  res.json({ provider: providerName(), choice })
 })
 
 app.get('/api/data', (_req, res) => res.json(store.all()))
@@ -179,7 +247,11 @@ if (built) {
 }
 
 const port = Number(process.env.PORT || 4273)
-app.listen(port, () => {
-  const { slug, version } = appMeta()
-  console.log(`${slug} ${version} - http://localhost:${port}  (ai: ${providerName()})`)
+app.listen(port, async () => {
+  console.log(`${APP_SLUG} ${APP_VERSION} - http://localhost:${port}`)
+  console.log('Open that address and sign in with publik to start.')
+  // The gate, on the start-up path: the app's own screens wait for it.
+  await ensureSignedIn(webGateUI)
+  gate = { signedIn: true, screen: null, embedUrl: null }
+  console.log(`Signed in. (ai: ${providerName()})`)
 })
